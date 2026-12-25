@@ -40,9 +40,42 @@ namespace OpenKNX.Toolbox.Sign
             else
                 outputFolder = Path.Combine(outputFolder, "Temp");
 
-            if (Directory.Exists(outputFolder))
-                Directory.Delete(outputFolder, true);
+            string mastersFolder = Path.GetFullPath(Path.Combine(outputFolder, "..", "Masters"));
+            // each run has its own folder, so several runs at the same time do not influence each other
+            outputFolder = Path.Combine(outputFolder, Path.GetRandomFileName());
+            // finally is not executed if the program is stopped by Ctrl+C
+            ConsoleCancelEventHandler onCancel = (_, _) => DeleteFolder(outputFolder);
+            Console.CancelKeyPress += onCancel;
+            try
+            {
+                CreateKnxprod(iWorkingDir, iKnxprodFileName, lTempXmlFileName, iBaggagesDirName, outputFolder, mastersFolder);
+            }
+            finally
+            {
+                Console.CancelKeyPress -= onCancel;
+                DeleteFolder(outputFolder);
+            }
+        }
 
+        private static void DeleteFolder(string folder)
+        {
+            // after Ctrl+C a file might still be in use, so we try it for about 2 seconds
+            for (int attempt = 0; attempt < 20 && Directory.Exists(folder); attempt++)
+            {
+                try
+                {
+                    Directory.Delete(folder, true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // a remaining temporary folder is no reason to fail and must not hide the original error
+                    Thread.Sleep(100);
+                }
+            }
+        }
+
+        private static void CreateKnxprod(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iBaggagesDirName, string outputFolder, string mastersFolder)
+        {
             string manuId = GetManuId(lTempXmlFileName);
             if(string.IsNullOrEmpty(manuId))
             {
@@ -94,7 +127,7 @@ namespace OpenKNX.Toolbox.Sign
                 throw new Exception("NameSpaceVersion konnte nicht ermittelt werden.");
 
             SignFiles(outputFolder, manuId, ns);
-            CheckMaster(outputFolder, ns).Wait(); // TODO get real nsVersion
+            CheckMaster(outputFolder, ns, mastersFolder).Wait(); // TODO get real nsVersion
             ZipFolder(outputFolder, iKnxprodFileName);
         }
 
@@ -193,35 +226,55 @@ namespace OpenKNX.Toolbox.Sign
             System.IO.Compression.ZipFile.CreateFromDirectory(outputFolder, outputFile);
         }
 
-        public static async Task CheckMaster(string outputFolder, int ns)
+        /// <summary>
+        /// Ensures that outputFolder contains the correct knx_master.xml. Downloaded files are kept in mastersFolder
+        /// (default is the folder "Masters" next to outputFolder)
+        /// </summary>
+        public static async Task CheckMaster(string outputFolder, int ns, string? mastersFolder = null)
         {
-            string basePath = Path.GetFullPath("..", outputFolder);
-            if(File.Exists(Path.Combine(outputFolder, "knx_master.xml")))
+            mastersFolder ??= Path.GetFullPath("../Masters", outputFolder);
+            string storedMaster = Path.Combine(mastersFolder, $"project-{ns}.xml");
+            string outputMaster = Path.Combine(outputFolder, "knx_master.xml");
+            if(File.Exists(outputMaster))
             {
-                string content = File.ReadAllText(Path.Combine(outputFolder, "knx_master.xml"));
+                string content = File.ReadAllText(outputMaster);
                 if(content.Contains($"http://knx.org/xml/project/{ns}"))
                 {
                     //save it
-                    if (!File.Exists(Path.Combine(basePath, "Masters", $"project-{ns}.xml")))
-                    {
-                        if(!Directory.Exists(Path.Combine(basePath, "Masters")))
-                            Directory.CreateDirectory(Path.Combine(basePath, "Masters"));
-                        File.Copy(Path.Combine(outputFolder, "knx_master.xml"), Path.Combine(basePath, "Masters", $"project-{ns}.xml"));
-                    }
+                    if (!File.Exists(storedMaster))
+                        StoreMaster(storedMaster, file => File.Copy(outputMaster, file));
                     return;
                 }
-                File.Delete(Path.Combine(outputFolder, "knx_master.xml"));
+                File.Delete(outputMaster);
             }
 
-            if (!File.Exists(Path.Combine(basePath, "Masters", $"project-{ns}.xml")))
+            if (!File.Exists(storedMaster))
             {
-                if (!Directory.Exists(Path.Combine(basePath, "Masters")))
-                    Directory.CreateDirectory(Path.Combine(basePath, "Masters"));
-                HttpClient client = new HttpClient();
+                using HttpClient client = new HttpClient();
                 string masterXML = await client.GetStringAsync($"https://update.knx.org/data/XML/project-{ns}/knx_master.xml");
-                File.WriteAllText(Path.Combine(basePath, "Masters", $"project-{ns}.xml"), masterXML);
+                StoreMaster(storedMaster, file => File.WriteAllText(file, masterXML));
             }
-            File.Copy(Path.Combine(basePath, "Masters", $"project-{ns}.xml"), Path.Combine(outputFolder, $"knx_master.xml"));
+            File.Copy(storedMaster, outputMaster);
+        }
+
+        // The file gets its final name when it is complete, so other runs never read a partial file
+        private static void StoreMaster(string storedMaster, Action<string> writeFile)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(storedMaster)!);
+            string tempFile = $"{storedMaster}.{Path.GetRandomFileName()}";
+            try
+            {
+                writeFile(tempFile);
+                File.Move(tempFile, storedMaster);
+            }
+            catch (IOException) when (File.Exists(storedMaster))
+            {
+                // another run was faster, its file is the same
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
         }
 
         private static void SplitXml(string lTempXmlFileName, string outputFolder)
