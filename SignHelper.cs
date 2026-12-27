@@ -76,7 +76,9 @@ namespace OpenKNX.Toolbox.Sign
 
         private static void CreateKnxprod(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iBaggagesDirName, string outputFolder, string mastersFolder)
         {
-            string manuId = GetManuId(lTempXmlFileName);
+            // the file might be very big, so we read it just once
+            string content = File.ReadAllText(lTempXmlFileName);
+            string manuId = GetManuId(content);
             if(string.IsNullOrEmpty(manuId))
             {
                 throw new Exception("Could not find ManuId in xml");
@@ -84,7 +86,7 @@ namespace OpenKNX.Toolbox.Sign
             Directory.CreateDirectory(outputFolder);
             Directory.CreateDirectory(Path.Combine(outputFolder, manuId));
 
-            SplitXml(lTempXmlFileName, outputFolder);
+            SplitXml(content, outputFolder);
 
             string iBaggageName = Path.GetFileName(iBaggagesDirName);
             string[] baggageDirs = Directory.GetDirectories(iWorkingDir, "*.baggages");
@@ -117,7 +119,6 @@ namespace OpenKNX.Toolbox.Sign
             if (!string.IsNullOrEmpty(iBaggageName))
                 CopyBaggages(iWorkingDir, iBaggageName, outputFolder, manuId);
 
-            string content = File.ReadAllText(lTempXmlFileName);
             Regex regex = new Regex("http://knx.org/xml/project/([0-9]{2})");
             Match m = regex.Match(content);
             int ns;
@@ -277,13 +278,12 @@ namespace OpenKNX.Toolbox.Sign
             }
         }
 
-        private static void SplitXml(string lTempXmlFileName, string outputFolder)
+        private static void SplitXml(string xmlContent, string outputFolder)
         {
             //if (ValidateXsd(iWorkingDir, lTempXmlFileName, lTempXmlFileName, iXsdFileName, iAutoXsd)) return 1;
 
             XDocument? xdoc = null;
-            string xmlContent = File.ReadAllText(lTempXmlFileName);
-            xdoc = XDocument.Parse(xmlContent, LoadOptions.SetLineInfo);
+            xdoc = XDocument.Parse(xmlContent);
 
             XNode? lXmlModel = xdoc.FirstNode;
             if (lXmlModel != null && lXmlModel.NodeType == XmlNodeType.ProcessingInstruction)
@@ -433,9 +433,8 @@ namespace OpenKNX.Toolbox.Sign
             return lCategory;
         }
         
-        private static string GetManuId(string lTempXmlFileName)
+        private static string GetManuId(string content)
         {
-            string content = File.ReadAllText(lTempXmlFileName);
             Regex regex = new Regex("<Manufacturer RefId=\"(M-[0-9A-F]{4})\">");
             Match m = regex.Match(content);
             if(m.Success)
