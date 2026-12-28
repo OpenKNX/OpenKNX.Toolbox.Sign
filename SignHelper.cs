@@ -20,17 +20,18 @@ namespace OpenKNX.Toolbox.Sign
             Application
         }
         
-        public static async Task ExportKnxprodAsync(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iXsdFileName, bool iIsDebug, bool iAutoXsd, string iBaggagesDirName = "", CancellationToken token = default)
+        public static async Task ExportKnxprodAsync(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iXsdFileName, bool iIsDebug, bool iAutoXsd, string iBaggagesDirName = "", CancellationToken token = default, XDocument? iDocument = null)
         {
             Task runner = Task.Run(() => {
-                ExportKnxprod(iWorkingDir, iKnxprodFileName, lTempXmlFileName, iXsdFileName, iIsDebug, iAutoXsd, iBaggagesDirName);
+                ExportKnxprod(iWorkingDir, iKnxprodFileName, lTempXmlFileName, iXsdFileName, iIsDebug, iAutoXsd, iBaggagesDirName, iDocument);
             }, token);
             await runner;
             if(runner.Exception != null)
                 throw runner.Exception;
         }
 
-        public static void ExportKnxprod(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iXsdFileName, bool iIsDebug, bool iAutoXsd, string iBaggagesDirName)
+        // iDocument is the already parsed content of lTempXmlFileName, it is changed here and must not be used afterwards
+        public static void ExportKnxprod(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iXsdFileName, bool iIsDebug, bool iAutoXsd, string iBaggagesDirName, XDocument? iDocument = null)
         {
             string outputFolder = AppDomain.CurrentDomain.BaseDirectory;
             if(Directory.Exists(Path.Combine(outputFolder, "Storage")))
@@ -48,7 +49,7 @@ namespace OpenKNX.Toolbox.Sign
             Console.CancelKeyPress += onCancel;
             try
             {
-                CreateKnxprod(iWorkingDir, iKnxprodFileName, lTempXmlFileName, iBaggagesDirName, outputFolder, mastersFolder);
+                CreateKnxprod(iWorkingDir, iKnxprodFileName, lTempXmlFileName, iBaggagesDirName, outputFolder, mastersFolder, iDocument);
             }
             finally
             {
@@ -74,11 +75,11 @@ namespace OpenKNX.Toolbox.Sign
             }
         }
 
-        private static void CreateKnxprod(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iBaggagesDirName, string outputFolder, string mastersFolder)
+        private static void CreateKnxprod(string iWorkingDir, string iKnxprodFileName, string lTempXmlFileName, string iBaggagesDirName, string outputFolder, string mastersFolder, XDocument? iDocument)
         {
-            // the file might be very big, so we read it just once
-            string content = File.ReadAllText(lTempXmlFileName);
-            string manuId = GetManuId(content);
+            // the file might be very big, so we read and parse it just once, the caller might have done this already
+            XDocument xdoc = iDocument ?? XDocument.Parse(File.ReadAllText(lTempXmlFileName));
+            string manuId = GetManuId(xdoc);
             if(string.IsNullOrEmpty(manuId))
             {
                 throw new Exception("Could not find ManuId in xml");
@@ -86,7 +87,7 @@ namespace OpenKNX.Toolbox.Sign
             Directory.CreateDirectory(outputFolder);
             Directory.CreateDirectory(Path.Combine(outputFolder, manuId));
 
-            SplitXml(content, outputFolder);
+            SplitXml(xdoc, outputFolder);
 
             string iBaggageName = Path.GetFileName(iBaggagesDirName);
             string[] baggageDirs = Directory.GetDirectories(iWorkingDir, "*.baggages");
@@ -120,7 +121,7 @@ namespace OpenKNX.Toolbox.Sign
                 CopyBaggages(iWorkingDir, iBaggageName, outputFolder, manuId);
 
             Regex regex = new Regex("http://knx.org/xml/project/([0-9]{2})");
-            Match m = regex.Match(content);
+            Match m = regex.Match(xdoc.Root?.Name.NamespaceName ?? "");
             int ns;
             if(m.Success)
                 ns = int.Parse(m.Groups[1].Value);
@@ -278,12 +279,9 @@ namespace OpenKNX.Toolbox.Sign
             }
         }
 
-        private static void SplitXml(string xmlContent, string outputFolder)
+        private static void SplitXml(XDocument xdoc, string outputFolder)
         {
             //if (ValidateXsd(iWorkingDir, lTempXmlFileName, lTempXmlFileName, iXsdFileName, iAutoXsd)) return 1;
-
-            XDocument? xdoc = null;
-            xdoc = XDocument.Parse(xmlContent);
 
             XNode? lXmlModel = xdoc.FirstNode;
             if (lXmlModel != null && lXmlModel.NodeType == XmlNodeType.ProcessingInstruction)
@@ -433,12 +431,12 @@ namespace OpenKNX.Toolbox.Sign
             return lCategory;
         }
         
-        private static string GetManuId(string content)
+        private static string GetManuId(XDocument xdoc)
         {
-            Regex regex = new Regex("<Manufacturer RefId=\"(M-[0-9A-F]{4})\">");
-            Match m = regex.Match(content);
-            if(m.Success)
-                return m.Groups[1].Value;
+            XElement? xmanu = xdoc.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "ManufacturerData")?.Elements().FirstOrDefault(e => e.Name.LocalName == "Manufacturer");
+            string manuId = xmanu?.Attribute("RefId")?.Value ?? "";
+            if(Regex.IsMatch(manuId, @"^M-[0-9A-F]{4}\z"))
+                return manuId;
             return "";
         }
 
